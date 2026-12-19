@@ -1,157 +1,241 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { BACKGROUNDS, render, type BackgroundId, type Options, type Picture, type Values } from '../lib/stitch';
 
-const defaults = Object.fromEntries(
+type Theme = 'system' | 'light-table' | 'darkroom';
+type Info = ReturnType<typeof render>;
+const THEMES: [Theme, string][] = [['system', 'System'], ['light-table', 'Light table'], ['darkroom', 'Darkroom']];
+const MP_CAP = 16;
+const SETTINGS = 'stitch:settings';
+const THEME = 'stitch:theme';
+
+const defaultOpts: Options = { direction: 'vertical', gap: 24, padding: 64, radius: 12, match: true, background: 'gradient' };
+const defaultValues = Object.fromEntries(
   Object.entries(BACKGROUNDS).map(([id, b]) => [id, Object.fromEntries(b.fields.map((f) => [f.key, f.value]))])
 ) as Record<BackgroundId, Values>;
 
+function Seam({ at, vertical, gap, label, unit, onGap }: {
+  at: number; vertical: boolean; gap: number; label: string; unit: () => number; onGap: (g: number) => void;
+}) {
+  const start = useRef<{ p: number; g: number; u: number } | null>(null);
+  const [drag, setDrag] = useState(false);
+  const clamp = (g: number) => Math.max(0, Math.min(200, Math.round(g)));
+  const pos = (e: PointerEvent) => (vertical ? e.clientY : e.clientX);
+  const keys = vertical ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight'];
+  const onKey = (e: KeyboardEvent) => {
+    const step = e.shiftKey ? 10 : 1;
+    if (e.key === keys[1] || e.key === 'ArrowRight' || e.key === 'ArrowDown') onGap(clamp(gap + step));
+    else if (e.key === keys[0] || e.key === 'ArrowLeft' || e.key === 'ArrowUp') onGap(clamp(gap - step));
+    else return;
+    e.preventDefault();
+  };
+  return (
+    <div
+      role="slider" tabIndex={0} aria-label={label} aria-orientation={vertical ? 'vertical' : 'horizontal'}
+      aria-valuemin={0} aria-valuemax={200} aria-valuenow={gap} aria-valuetext={`${gap} pixels`}
+      className={`seam ${vertical ? 'v' : 'h'}${drag ? ' drag' : ''}`}
+      style={vertical ? { top: `${at * 100}%` } : { left: `${at * 100}%` }}
+      onKeyDown={onKey}
+      onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); start.current = { p: pos(e), g: gap, u: unit() }; setDrag(true); }}
+      onPointerMove={(e) => { if (start.current) onGap(clamp(start.current.g + (pos(e) - start.current.p) / start.current.u)); }}
+      onPointerUp={() => { start.current = null; setDrag(false); }}
+      onPointerCancel={() => { start.current = null; setDrag(false); }}
+    ><b aria-hidden="true">{gap}</b></div>
+  );
+}
+
 export default function Home() {
   const [images, setImages] = useState<Picture[]>([]);
-  const [opts, setOpts] = useState<Options>({ direction: 'vertical', gap: 24, padding: 64, radius: 12, match: true, background: 'gradient' });
-  const [values, setValues] = useState(defaults);
-  const [info, setInfo] = useState<ReturnType<typeof render> | null>(null);
+  const [opts, setOpts] = useState<Options>(defaultOpts);
+  const [values, setValues] = useState(defaultValues);
+  const [theme, setTheme] = useState<Theme>('system');
+  const [info, setInfo] = useState<Info | null>(null);
   const [status, setStatus] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [over, setOver] = useState(false);
+  const [ready, setReady] = useState(false);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const actions = useRef({ download: () => {}, copy: () => {} });
   const set = <K extends keyof Options>(key: K, value: Options[K]) => setOpts((o) => ({ ...o, [key]: value }));
 
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(SETTINGS) ?? 'null');
+      if (saved) { setOpts({ ...defaultOpts, ...saved.opts }); setValues({ ...defaultValues, ...saved.values }); }
+      const t = localStorage.getItem(THEME);
+      if (t === 'light-table' || t === 'darkroom') setTheme(t);
+    } catch {}
+    setReady(true);
+  }, []);
+  useEffect(() => {
+    if (!ready) return;
+    try { localStorage.setItem(SETTINGS, JSON.stringify({ opts, values })); } catch {}
+  }, [ready, opts, values]);
+  useEffect(() => {
+    if (!ready) return;
+    if (theme === 'system') document.documentElement.removeAttribute('data-theme');
+    else document.documentElement.dataset.theme = theme;
+    try { theme === 'system' ? localStorage.removeItem(THEME) : localStorage.setItem(THEME, theme); } catch {}
+  }, [ready, theme]);
+
   const add = useCallback(async (files: Iterable<File>) => {
-    const loaded = await Promise.all(
-      [...files].filter((f) => f.type.startsWith('image/')).map(async (file) => {
-        const img = new Image();
-        img.src = URL.createObjectURL(file);
-        try { await img.decode(); } catch { return null; }
-        return { id: crypto.randomUUID(), img };
-      })
-    );
+    const list = [...files].filter((f) => f.type.startsWith('image/'));
+    if (!list.length) { setStatus('No readable image found. Try a PNG, JPG or WebP.'); return; }
+    setBusy(true); setStatus('');
+    const loaded = await Promise.all(list.map(async (file) => {
+      const img = new Image();
+      img.src = URL.createObjectURL(file);
+      try { await img.decode(); } catch { URL.revokeObjectURL(img.src); return null; }
+      return { id: crypto.randomUUID(), img };
+    }));
     const ok = loaded.filter((p): p is Picture => p !== null);
-    setImages((list) => [...list, ...ok]);
-    setStatus(ok.length ? '' : 'No readable image found. Try a PNG, JPG or WebP.');
+    setImages((l) => [...l, ...ok]);
+    setBusy(false);
+    if (ok.length < list.length) setStatus(`${list.length - ok.length} file(s) could not be read.`);
   }, []);
 
   useEffect(() => {
+    const typing = (e: Event) => ['INPUT', 'SELECT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName);
     const onPaste = (e: ClipboardEvent) => add(e.clipboardData?.files ?? []);
-    const onDrag = (e: DragEvent) => e.preventDefault();
-    const onDrop = (e: DragEvent) => { e.preventDefault(); add(e.dataTransfer?.files ?? []); };
-    window.addEventListener('paste', onPaste);
-    window.addEventListener('dragover', onDrag);
-    window.addEventListener('drop', onDrop);
+    const onDrag = (e: DragEvent) => { e.preventDefault(); setOver(true); };
+    const onLeave = () => setOver(false);
+    const onDrop = (e: DragEvent) => { e.preventDefault(); setOver(false); add(e.dataTransfer?.files ?? []); };
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key === 's') { e.preventDefault(); actions.current.download(); }
+      else if (mod && e.key === 'Enter') { e.preventDefault(); actions.current.copy(); }
+      else if (!mod && !e.altKey && e.key.toLowerCase() === 'o' && !typing(e)) { e.preventDefault(); fileInput.current?.click(); }
+    };
+    window.addEventListener('paste', onPaste); window.addEventListener('dragover', onDrag);
+    window.addEventListener('dragleave', onLeave); window.addEventListener('drop', onDrop); window.addEventListener('keydown', onKey);
     return () => {
-      window.removeEventListener('paste', onPaste);
-      window.removeEventListener('dragover', onDrag);
-      window.removeEventListener('drop', onDrop);
+      window.removeEventListener('paste', onPaste); window.removeEventListener('dragover', onDrag);
+      window.removeEventListener('dragleave', onLeave); window.removeEventListener('drop', onDrop); window.removeEventListener('keydown', onKey);
     };
   }, [add]);
 
   useEffect(() => {
-    if (images.length && canvas.current) setInfo(render(canvas.current, images, { ...opts, values: values[opts.background] }));
+    if (!images.length || !canvas.current) return;
+    const id = requestAnimationFrame(() => setInfo(render(canvas.current!, images, { ...opts, values: values[opts.background] })));
+    return () => cancelAnimationFrame(id);
   }, [images, opts, values]);
 
-  const move = (i: number, by: number) => setImages((list) => {
-    const next = [...list];
-    [next[i], next[i + by]] = [next[i + by], next[i]];
-    return next;
-  });
-  const remove = (item: Picture) => {
-    URL.revokeObjectURL(item.img.src);
-    setImages((list) => list.filter((x) => x.id !== item.id));
+  const move = (i: number, by: number) => setImages((l) => { const n = [...l]; [n[i], n[i + by]] = [n[i + by], n[i]]; return n; });
+  const remove = (item: Picture) => { URL.revokeObjectURL(item.img.src); setImages((l) => l.filter((x) => x.id !== item.id)); };
+  const clear = () => { images.forEach((x) => URL.revokeObjectURL(x.img.src)); setImages([]); setInfo(null); setStatus(''); };
+
+  const toBlob = () => new Promise<Blob>((res, rej) => canvas.current!.toBlob((b) => (b ? res(b) : rej(new Error('Export failed'))), 'image/png'));
+  actions.current = {
+    download: async () => {
+      if (!images.length) return;
+      try {
+        const url = URL.createObjectURL(await toBlob());
+        Object.assign(document.createElement('a'), { href: url, download: 'stitched.png' }).click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setStatus('Saved stitched.png');
+      } catch { setStatus('Could not export. Try fewer or smaller images.'); }
+    },
+    copy: async () => {
+      if (!images.length) return;
+      try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': toBlob() })]); setStatus('Image copied'); }
+      catch { setStatus('This browser blocked copying. Use Save instead.'); }
+    },
   };
-
-  const toBlob = () => new Promise<Blob>((res, rej) =>
-    canvas.current!.toBlob((b) => (b ? res(b) : rej(new Error('Export failed'))), 'image/png'));
-
-  async function download() {
-    try {
-      const url = URL.createObjectURL(await toBlob());
-      const a = Object.assign(document.createElement('a'), { href: url, download: 'stitched.png' });
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch { setStatus('Could not export. Try fewer or smaller images.'); }
-  }
-
-  async function copy() {
-    try {
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': toBlob() })]);
-      setStatus('Image copied');
-    } catch { setStatus('This browser blocked copying. Use Download instead.'); }
-  }
 
   const slider = (label: string, key: 'gap' | 'padding' | 'radius', max: number) => (
     <label>{label}<span>{opts[key]}px</span>
       <input type="range" min="0" max={max} value={opts[key]} onChange={(e) => set(key, Number(e.target.value))} />
     </label>
   );
-
   const choice = <K extends 'direction' | 'background'>(key: K, items: [Options[K], string][]) => (
     <div className="choice">
-      {items.map(([id, label]) => (
-        <button key={id} aria-pressed={opts[key] === id} onClick={() => set(key, id)}>{label}</button>
-      ))}
+      {items.map(([id, label]) => <button key={id} aria-pressed={opts[key] === id} onClick={() => set(key, id)}>{label}</button>)}
     </div>
   );
+  const unit = () => {
+    const r = canvas.current!.getBoundingClientRect();
+    return info!.vertical ? r.height / info!.fullH : r.width / info!.fullW;
+  };
+  const mp = info ? (info.width * info.height) / 1e6 : 0;
+  const fields = BACKGROUNDS[opts.background].fields;
 
   return (
-    <main>
-      <aside>
-        <h1>Stitch</h1>
-        <label className="picker">
-          Choose images
-          <input type="file" accept="image/*" multiple onChange={(e) => { add(e.target.files ?? []); e.target.value = ''; }} />
-        </label>
-        <p>Or paste with Ctrl/⌘ V, or drop files anywhere.</p>
-
-        {images.length > 0 && (
-          <ol>
-            {images.map((item, i) => (
-              <li key={item.id}>
-                <img src={item.img.src} alt={`Image ${i + 1}`} />
-                <button aria-label="Move earlier" disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
-                <button aria-label="Move later" disabled={i === images.length - 1} onClick={() => move(i, 1)}>↓</button>
-                <button aria-label="Remove" onClick={() => remove(item)}>✕</button>
-              </li>
-            ))}
-          </ol>
-        )}
-
-        <h2>Layout</h2>
-        {choice('direction', [['vertical', 'Stacked'], ['horizontal', 'Side by side']])}
-        <label className="check">
-          <input type="checkbox" checked={opts.match} onChange={(e) => set('match', e.target.checked)} />
-          Match image sizes
-        </label>
-        {slider('Gap', 'gap', 200)}
-        {slider('Padding', 'padding', 300)}
-        {slider('Corner radius', 'radius', 60)}
-
-        <h2>Background</h2>
-        {choice('background', (Object.keys(BACKGROUNDS) as BackgroundId[]).map((id) => [id, BACKGROUNDS[id].label]))}
-        {BACKGROUNDS[opts.background].fields.map((f) => (
-          <label key={f.key}>{f.label}
-            <input type={f.type} min={f.min} max={f.max} value={values[opts.background][f.key]}
-              onChange={(e) => setValues((v) => ({ ...v, [opts.background]: { ...v[opts.background], [f.key]: e.target.value } }))} />
-          </label>
-        ))}
-      </aside>
-
-      <section>
-        {images.length ? (
-          <>
-            <div className="bar">
-              <span role="status">{status || (info && `${info.width} × ${info.height}${info.scaled ? ' (scaled to fit browser limits)' : ''}`)}</span>
-              <button onClick={() => { images.forEach((x) => URL.revokeObjectURL(x.img.src)); setImages([]); setStatus(''); }}>Clear all</button>
-              <button onClick={copy}>Copy image</button>
-              <button className="primary" onClick={download}>Download PNG</button>
+    <>
+      <header className="top">
+        <span className="brand">stitch</span>
+        <span className="grow" role="status">{busy ? 'Reading images…' : status || (images.length ? `${images.length} image${images.length > 1 ? 's' : ''}` : 'No images yet')}</span>
+        <select aria-label="Theme" value={theme} onChange={(e) => setTheme(e.target.value as Theme)}>
+          {THEMES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        </select>
+        {images.length > 0 && <>
+          <button onClick={clear}>Clear</button>
+          <button onClick={() => actions.current.copy()} title="Ctrl/⌘ Enter">Copy</button>
+          <button className="primary" onClick={() => actions.current.download()} title="Ctrl/⌘ S">Save PNG</button>
+        </>}
+      </header>
+      <main className="layout">
+        <aside>
+          <label className="picker">Choose images<input ref={fileInput} type="file" accept="image/*" multiple onChange={(e) => { add(e.target.files ?? []); e.target.value = ''; }} /></label>
+          {images.length > 0 && (
+            <ol aria-label="Images, in stitching order">
+              {images.map((item, i) => (
+                <li key={item.id}>
+                  <span className="n">{String(i + 1).padStart(2, '0')}</span>
+                  <img src={item.img.src} alt={`Image ${i + 1}, ${item.img.naturalWidth} by ${item.img.naturalHeight} pixels`} />
+                  <button aria-label={`Move image ${i + 1} earlier`} disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
+                  <button aria-label={`Move image ${i + 1} later`} disabled={i === images.length - 1} onClick={() => move(i, 1)}>↓</button>
+                  <button aria-label={`Remove image ${i + 1}`} onClick={() => remove(item)}>✕</button>
+                </li>
+              ))}
+            </ol>
+          )}
+          <h2>Layout</h2>
+          {choice('direction', [['vertical', 'Stacked'], ['horizontal', 'Side by side']])}
+          <label className="check"><input type="checkbox" checked={opts.match} onChange={(e) => set('match', e.target.checked)} />
+            Match {opts.direction === 'vertical' ? 'width' : 'height'} to smallest image</label>
+          {slider('Gap', 'gap', 200)}
+          {slider('Padding', 'padding', 300)}
+          {slider('Corner radius', 'radius', 60)}
+          <h2>Backdrop</h2>
+          {choice('background', (Object.keys(BACKGROUNDS) as BackgroundId[]).map((id) => [id, BACKGROUNDS[id].label]))}
+          {fields.map((f) => (
+            <label key={f.key}>{f.label}{f.type === 'range' && <span>{values[opts.background][f.key]}</span>}
+              <input type={f.type} min={f.min} max={f.max} value={values[opts.background][f.key]}
+                onChange={(e) => setValues((v) => ({ ...v, [opts.background]: { ...v[opts.background], [f.key]: e.target.value } }))} />
+            </label>
+          ))}
+          {info && <>
+            <h2>Export</h2>
+            <dl className="ledger" style={{ margin: 0 }}>
+              <div><dt>Natural size</dt><dd>{Math.round(info.fullW)} × {Math.round(info.fullH)}</dd></div>
+              <div><dt>Export size</dt><dd>{info.width} × {info.height}</dd></div>
+              <div><dt>Budget</dt><dd>{mp.toFixed(1)} / {MP_CAP} MP</dd></div>
+            </dl>
+            <div className="bar" aria-hidden="true"><i style={{ width: `${Math.min(100, (mp / MP_CAP) * 100)}%` }} /></div>
+            <p className={info.scaled ? 'warn' : ''}>{info.scaled ? 'Scaled down to fit the browser limit. Use fewer images or the other layout to keep full size.' : 'Exports at full size, no downscaling.'}</p>
+          </>}
+        </aside>
+        <section className="stage">
+          {images.length ? (
+            <div className="frame">
+              <h1 className="sr">Stitched preview</h1>
+              <canvas ref={canvas} role="img" aria-label={`Preview of ${images.length} stitched images`} />
+              {info?.seams.map((at, i) => (
+                <Seam key={i} at={at} vertical={info.vertical} gap={opts.gap} unit={unit}
+                  label={`Gap between image ${i + 1} and ${i + 2}`} onGap={(g) => set('gap', g)} />
+              ))}
             </div>
-            <canvas ref={canvas} />
-          </>
-        ) : (
-          <div className="empty">
-            <h2>Paste a screenshot to start</h2>
-            <p role="status">{status || 'Your images stay on this device.'}</p>
-          </div>
-        )}
-      </section>
-    </main>
+          ) : (
+            <div className={`empty${over ? ' drag-over' : ''}`}>
+              <h1>Lay out your screenshots.</h1>
+              <p>Paste <kbd>Ctrl/⌘ V</kbd>, drop files anywhere, or press <kbd>O</kbd> to browse. Nothing leaves this device.</p>
+              {status && <p className="warn">{status}</p>}
+            </div>
+          )}
+        </section>
+      </main>
+    </>
   );
 }

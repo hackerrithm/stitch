@@ -88,5 +88,10 @@ export function render(
     ctx.restore();
     offset += (vertical ? h : w) + gap;
   }
-  return { width: canvas.width, height: canvas.height, scaled: scale < 1 };
+  let o = padding;
+  const seams = sizes.slice(0, -1).map((s) => {
+    o += (vertical ? s.h : s.w) + gap;
+    return (o - gap / 2) / (vertical ? height : width);
+  });
+  return { width: canvas.width, height: canvas.height, scaled: scale < 1, fullW: width, fullH: height, vertical, seams };
 }
