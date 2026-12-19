@@ -54,6 +54,8 @@ export default function Home() {
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const [over, setOver] = useState(false);
+  const [bgImage, setBgImage] = useState<HTMLImageElement | null>(null);
+  const [canShare, setCanShare] = useState(false);
   const [ready, setReady] = useState(false);
   const canvas = useRef<HTMLCanvasElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -61,6 +63,8 @@ export default function Home() {
   const set = <K extends keyof Options>(key: K, value: Options[K]) => setOpts((o) => ({ ...o, [key]: value }));
 
   useEffect(() => {
+    // Restoring saved settings is client-only state, so it has to be applied after hydration.
+    /* eslint-disable react-hooks/set-state-in-effect */
     try {
       const saved = JSON.parse(localStorage.getItem(SETTINGS) ?? 'null');
       if (saved) { setOpts({ ...defaultOpts, ...saved.opts }); setValues({ ...defaultValues, ...saved.values }); }
@@ -68,6 +72,8 @@ export default function Home() {
       if (t === 'light-table' || t === 'darkroom') setTheme(t);
     } catch {}
     setReady(true);
+    setCanShare(typeof navigator.canShare === 'function' && navigator.canShare({ files: [new File([''], 'a.png', { type: 'image/png' })] }));
+    /* eslint-enable react-hooks/set-state-in-effect */
   }, []);
   useEffect(() => {
     if (!ready) return;
@@ -77,7 +83,7 @@ export default function Home() {
     if (!ready) return;
     if (theme === 'system') document.documentElement.removeAttribute('data-theme');
     else document.documentElement.dataset.theme = theme;
-    try { theme === 'system' ? localStorage.removeItem(THEME) : localStorage.setItem(THEME, theme); } catch {}
+    try { if (theme === 'system') localStorage.removeItem(THEME); else localStorage.setItem(THEME, theme); } catch {}
   }, [ready, theme]);
 
   const add = useCallback(async (files: Iterable<File>) => {
@@ -118,16 +124,30 @@ export default function Home() {
 
   useEffect(() => {
     if (!images.length || !canvas.current) return;
-    const id = requestAnimationFrame(() => setInfo(render(canvas.current!, images, { ...opts, values: values[opts.background] })));
+    const id = requestAnimationFrame(() => setInfo(render(canvas.current!, images, { ...opts, values: values[opts.background], bgImage })));
     return () => cancelAnimationFrame(id);
-  }, [images, opts, values]);
+  }, [images, opts, values, bgImage]);
 
+  const pickBackground = async (file?: File) => {
+    if (!file || !file.type.startsWith('image/')) return;
+    const img = new Image();
+    img.src = URL.createObjectURL(file);
+    try { await img.decode(); } catch { URL.revokeObjectURL(img.src); setStatus('That background could not be read.'); return; }
+    if (bgImage) URL.revokeObjectURL(bgImage.src);
+    setBgImage(img); setStatus('');
+  };
+  const share = async () => {
+    try {
+      const file = new File([await toBlob()], 'stitched.png', { type: 'image/png' });
+      await navigator.share({ files: [file], title: 'Stitched image' });
+    } catch (e) { if ((e as Error).name !== 'AbortError') setStatus('Sharing failed. Use Copy or Save instead.'); }
+  };
   const move = (i: number, by: number) => setImages((l) => { const n = [...l]; [n[i], n[i + by]] = [n[i + by], n[i]]; return n; });
   const remove = (item: Picture) => { URL.revokeObjectURL(item.img.src); setImages((l) => l.filter((x) => x.id !== item.id)); };
   const clear = () => { images.forEach((x) => URL.revokeObjectURL(x.img.src)); setImages([]); setInfo(null); setStatus(''); };
 
   const toBlob = () => new Promise<Blob>((res, rej) => canvas.current!.toBlob((b) => (b ? res(b) : rej(new Error('Export failed'))), 'image/png'));
-  actions.current = {
+  useEffect(() => { actions.current = {
     download: async () => {
       if (!images.length) return;
       try {
@@ -142,7 +162,7 @@ export default function Home() {
       try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': toBlob() })]); setStatus('Image copied'); }
       catch { setStatus('This browser blocked copying. Use Save instead.'); }
     },
-  };
+  }; });
 
   const slider = (label: string, key: 'gap' | 'padding' | 'radius', max: number) => (
     <label>{label}<span>{opts[key]}px</span>
@@ -171,6 +191,7 @@ export default function Home() {
         </select>
         {images.length > 0 && <>
           <button onClick={clear}>Clear</button>
+          {canShare && <button onClick={share}>Share</button>}
           <button onClick={() => actions.current.copy()} title="Ctrl/⌘ Enter">Copy</button>
           <button className="primary" onClick={() => actions.current.download()} title="Ctrl/⌘ S">Save PNG</button>
         </>}
@@ -183,6 +204,7 @@ export default function Home() {
               {images.map((item, i) => (
                 <li key={item.id}>
                   <span className="n">{String(i + 1).padStart(2, '0')}</span>
+                  {/* eslint-disable-next-line @next/next/no-img-element -- blob: URLs cannot use next/image */}
                   <img src={item.img.src} alt={`Image ${i + 1}, ${item.img.naturalWidth} by ${item.img.naturalHeight} pixels`} />
                   <button aria-label={`Move image ${i + 1} earlier`} disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
                   <button aria-label={`Move image ${i + 1} later`} disabled={i === images.length - 1} onClick={() => move(i, 1)}>↓</button>
@@ -200,6 +222,11 @@ export default function Home() {
           {slider('Corner radius', 'radius', 60)}
           <h2>Backdrop</h2>
           {choice('background', (Object.keys(BACKGROUNDS) as BackgroundId[]).map((id) => [id, BACKGROUNDS[id].label]))}
+          {opts.background === 'image' && (
+            <label className="picker">{bgImage ? 'Change background' : 'Upload background'}
+              <input type="file" accept="image/*" onChange={(e) => { pickBackground(e.target.files?.[0]); e.target.value = ''; }} />
+            </label>
+          )}
           {fields.map((f) => (
             <label key={f.key}>{f.label}{f.type === 'range' && <span>{values[opts.background][f.key]}</span>}
               <input type={f.type} min={f.min} max={f.max} value={values[opts.background][f.key]}

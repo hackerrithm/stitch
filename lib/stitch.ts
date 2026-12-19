@@ -1,3 +1,5 @@
+import { customImage, octagons, patternFields, snow, sparkles, squares, type Paint } from './patterns';
+
 export type Values = Record<string, string | number>;
 export type Field = { key: string; label: string } & (
   | { type: 'color'; value: string; min?: never; max?: never }
@@ -6,9 +8,9 @@ export type Field = { key: string; label: string } & (
 type Background = {
   label: string;
   fields: Field[];
-  paint: (ctx: CanvasRenderingContext2D, w: number, h: number, values: Values) => void;
+  paint: Paint;
 };
-export type BackgroundId = 'gradient' | 'solid' | 'none'; // add new ids here
+export type BackgroundId = 'gradient' | 'solid' | 'octagons' | 'squares' | 'snow' | 'sparkles' | 'image' | 'none'; // add new ids here
 export type Picture = { id: string; img: HTMLImageElement };
 export type Options = {
   direction: 'vertical' | 'horizontal';
@@ -47,13 +49,18 @@ export const BACKGROUNDS: Record<BackgroundId, Background> = {
       ctx.fillRect(0, 0, w, h);
     },
   },
+  octagons: { label: 'Octagons', fields: patternFields('#14213d', '#8ecae6', 70), paint: octagons },
+  squares: { label: 'Squares', fields: patternFields('#fdf0d5', '#c1121f', 56), paint: squares },
+  snow: { label: 'Snow', fields: patternFields('#0b1d3a', '#e8f4ff', 90), paint: snow },
+  sparkles: { label: 'Sparkles', fields: patternFields('#1a1038', '#c4b5fd', 80), paint: sparkles },
+  image: { label: 'Your image', fields: [{ key: 'dim', label: 'Darken', type: 'range', min: 0, max: 80, value: 0 }], paint: customImage },
   none: { label: 'Transparent', fields: [], paint() {} },
 };
 
 export function render(
   canvas: HTMLCanvasElement,
   images: Picture[],
-  { direction, gap, padding, radius, match, background, values }: Options & { values: Values },
+  { direction, gap, padding, radius, match, background, values, bgImage }: Options & { values: Values; bgImage?: HTMLImageElement | null },
 ) {
   const vertical = direction === 'vertical';
   // "match" gives every image the same width (vertical) or height (horizontal), never upscaling.
@@ -74,7 +81,7 @@ export function render(
   const ctx = canvas.getContext('2d')!;
   ctx.scale(scale, scale);
   ctx.imageSmoothingQuality = 'high';
-  BACKGROUNDS[background].paint(ctx, width, height, values);
+  BACKGROUNDS[background].paint(ctx, width, height, values, bgImage);
 
   let offset = padding;
   for (const { img, w, h } of sizes) {
