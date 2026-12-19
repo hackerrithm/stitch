@@ -20,7 +20,7 @@ async function load(page: Page) {
 
 test('empty state explains how to start', async ({ page }) => {
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'Lay out your screenshots.' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Stitch screenshots into one image.' })).toBeVisible();
 });
 
 test('stitches two images and reports natural size', async ({ page }) => {
@@ -42,7 +42,7 @@ test('unreadable files show a message instead of breaking', async ({ page }) => 
   await page.goto('/');
   await page.setInputFiles('input[type=file]', { name: 'bad.png', mimeType: 'image/png', buffer: Buffer.from('nope') });
   await expect(page.getByRole('status')).toContainText('could not be read');
-  await expect(page.getByRole('heading', { name: 'Lay out your screenshots.' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Stitch screenshots into one image.' })).toBeVisible();
 });
 
 test('pasting an image adds it', async ({ page }) => {
@@ -153,4 +153,29 @@ test('reduced motion switches layout instantly', async ({ page }) => {
   await load(page);
   await page.getByRole('button', { name: 'Side by side' }).click();
   await expect.poll(async () => page.locator('canvas').evaluate((c: HTMLCanvasElement) => c.width > c.height), { timeout: 1000 }).toBe(true);
+});
+
+test('hero offers sample images that load into the app', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('canvas.hero-art')).toBeVisible();
+  await page.getByRole('button', { name: 'Try sample images' }).click();
+  await expect(page.getByRole('img', { name: /Preview of 3 stitched images/ })).toBeVisible();
+});
+
+test('notification pills pop up and can be dismissed', async ({ page }) => {
+  await page.goto('/');
+  await page.setInputFiles('input[type=file]', { name: 'bad.png', mimeType: 'image/png', buffer: Buffer.from('nope') });
+  const pill = page.locator('.toast', { hasText: 'could not be read' });
+  await expect(pill).toBeVisible();
+  await pill.getByRole('button', { name: 'Dismiss notification' }).click();
+  await expect(pill).toHaveCount(0);
+});
+
+test('social preview: Open Graph and Twitter metadata with an image that renders', async ({ request }) => {
+  const html = await (await request.get('/')).text();
+  expect(html).toContain('property="og:image"');
+  expect(html).toContain('name="twitter:card" content="summary_large_image"');
+  const img = await request.get('/opengraph-image');
+  expect(img.status()).toBe(200);
+  expect(img.headers()['content-type']).toContain('image/png');
 });

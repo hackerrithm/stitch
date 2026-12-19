@@ -20,6 +20,9 @@ const ICONS: Record<string, Part[]> = {
   squares: ['M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z'],
   snow: ['M11 2h2v20h-2z', ['M11 2h2v20h-2z', 'rotate(60 12 12)'], ['M11 2h2v20h-2z', 'rotate(120 12 12)']],
   sparkles: ['M12 2c.8 5 2.5 8.7 10 10-7.5 1.3-9.2 5-10 10-.8-5-2.5-8.7-10-10 7.5-1.3 9.2-5 10-10z'],
+  check: ['M9.5 16.2L5.3 12l-1.8 1.8 6 6L21 7.3 19.2 5.5z'],
+  alert: ['M12 2L1 21h22z M11 9h2v6h-2z M11 16.5h2v2h-2z'],
+  info: ['M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z M11 10h2v7h-2z M11 7h2v2h-2z'],
   none: ['M4 4h8v8H4z M12 12h8v8h-8z'],
 };
 

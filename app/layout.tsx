@@ -2,9 +2,15 @@ import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
 import './globals.css';
 
+const base = process.env.NEXT_PUBLIC_SITE_URL ?? (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : 'http://localhost:3000');
 const title = 'Stitch: combine screenshots into one image';
 const description = 'Paste or drop screenshots, arrange them, pick a backdrop and export. Runs entirely in your browser.';
-export const metadata: Metadata = { title, description, openGraph: { title, description, type: 'website' }, twitter: { card: 'summary', title, description } };
+export const metadata: Metadata = {
+  metadataBase: new URL(base),
+  title, description,
+  openGraph: { title, description, type: 'website', siteName: 'Stitch' },
+  twitter: { card: 'summary_large_image', title, description },
+};
 export const viewport: Viewport = { themeColor: [{ media: '(prefers-color-scheme: light)', color: '#f3efe6' }, { media: '(prefers-color-scheme: dark)', color: '#121314' }] };
 
 // Applies the saved theme before first paint so there is no flash.

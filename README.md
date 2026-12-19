@@ -26,3 +26,9 @@ Two named themes, Light table and Darkroom, plus System. A theme is one block of
 CI (`.github/workflows/ci.yml`) runs all three on every push and pull request.
 Security headers, including a Content-Security-Policy, are set in `next.config.ts`.
 TypeScript is pinned to 6.0.3 because `eslint-config-next` does not yet support TypeScript 7; revisit when it does.
+
+## Social preview
+`app/opengraph-image.tsx` and `app/twitter-image.tsx` generate the 1200×630 card shown when the link is pasted. Link previews need an absolute URL: Vercel sets it automatically from the production domain, otherwise set `NEXT_PUBLIC_SITE_URL=https://your-domain.com`.
+
+## Sample images
+`public/samples/*.svg` feed the hero animation and the "Try sample images" button. Replace them with your own screenshots (keep a 9:16 shape for the animation) and update `lib/samples.ts`.

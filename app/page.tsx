@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { BACKGROUNDS, draw, layout, mix, type BackgroundId, type Frame, type Info, type Options, type Picture, type Values } from '../lib/stitch';
 import { Icon, Logo } from '../lib/icons';
+import { SAMPLES } from '../lib/samples';
+import Hero from './Hero';
 
 type Theme = 'system' | 'light-table' | 'darkroom';
 const THEMES: [Theme, string][] = [['system', 'System'], ['light-table', 'Light table'], ['darkroom', 'Darkroom']];
@@ -52,7 +54,8 @@ export default function Home() {
   const [values, setValues] = useState(defaultValues);
   const [theme, setTheme] = useState<Theme>('system');
   const [info, setInfo] = useState<Info | null>(null);
-  const [status, setStatus] = useState('');
+  const [toasts, setToasts] = useState<{ id: number; text: string; tone: 'info' | 'success' | 'error'; leaving?: boolean }[]>([]);
+  const toastId = useRef(0);
   const [busy, setBusy] = useState(false);
   const [over, setOver] = useState(false);
   const [bgImage, setBgImage] = useState<HTMLImageElement | null>(null);
@@ -65,6 +68,15 @@ export default function Home() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const actions = useRef({ download: () => {}, copy: () => {} });
+  const dismiss = useCallback((id: number) => {
+    setToasts((t) => t.map((x) => (x.id === id ? { ...x, leaving: true } : x)));
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 280);
+  }, []);
+  const notify = useCallback((text: string, tone: 'info' | 'success' | 'error' = 'info') => {
+    const id = ++toastId.current;
+    setToasts((t) => [...t.slice(-2), { id, text, tone }]);
+    setTimeout(() => dismiss(id), tone === 'error' ? 5500 : 3200);
+  }, [dismiss]);
   const set = <K extends keyof Options>(key: K, value: Options[K]) => setOpts((o) => ({ ...o, [key]: value }));
 
   useEffect(() => {
@@ -93,8 +105,8 @@ export default function Home() {
 
   const add = useCallback(async (files: Iterable<File>) => {
     const list = [...files].filter((f) => f.type.startsWith('image/'));
-    if (!list.length) { setStatus('No readable image found. Try a PNG, JPG or WebP.'); return; }
-    setBusy(true); setStatus('');
+    if (!list.length) { notify('No readable image found. Try a PNG, JPG or WebP.', 'error'); return; }
+    setBusy(true);
     const loaded = await Promise.all(list.map(async (file) => {
       const img = new Image();
       img.src = URL.createObjectURL(file);
@@ -104,8 +116,16 @@ export default function Home() {
     const ok = loaded.filter((p): p is Picture => p !== null);
     setImages((l) => [...l, ...ok]);
     setBusy(false);
-    if (ok.length < list.length) setStatus(`${list.length - ok.length} file(s) could not be read.`);
-  }, []);
+    if (ok.length) notify(`Added ${ok.length} image${ok.length > 1 ? 's' : ''}`, 'success');
+    if (ok.length < list.length) notify(`${list.length - ok.length} file(s) could not be read.`, 'error');
+  }, [notify]);
+
+  const trySamples = async () => {
+    try {
+      const files = await Promise.all(SAMPLES.map(async (u) => new File([await (await fetch(u)).blob()], u.split('/').pop()!, { type: 'image/svg+xml' })));
+      await add(files);
+    } catch { notify('Could not load the sample images.', 'error'); }
+  };
 
   useEffect(() => {
     const typing = (e: Event) => ['INPUT', 'SELECT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName);
@@ -165,19 +185,19 @@ export default function Home() {
     if (!file || !file.type.startsWith('image/')) return;
     const img = new Image();
     img.src = URL.createObjectURL(file);
-    try { await img.decode(); } catch { URL.revokeObjectURL(img.src); setStatus('That background could not be read.'); return; }
+    try { await img.decode(); } catch { URL.revokeObjectURL(img.src); notify('That background could not be read.', 'error'); return; }
     if (bgImage) URL.revokeObjectURL(bgImage.src);
-    setBgImage(img); setStatus('');
+    setBgImage(img);
   };
   const share = async () => {
     try {
       const file = new File([await toBlob()], 'stitched.png', { type: 'image/png' });
       await navigator.share({ files: [file], title: 'Stitched image' });
-    } catch (e) { if ((e as Error).name !== 'AbortError') setStatus('Sharing failed. Use Copy or Save instead.'); }
+    } catch (e) { if ((e as Error).name !== 'AbortError') notify('Sharing failed. Use Copy or Save instead.', 'error'); }
   };
   const move = (i: number, by: number) => setImages((l) => { const n = [...l]; [n[i], n[i + by]] = [n[i + by], n[i]]; return n; });
   const remove = (item: Picture) => { URL.revokeObjectURL(item.img.src); setImages((l) => l.filter((x) => x.id !== item.id)); };
-  const clear = () => { images.forEach((x) => URL.revokeObjectURL(x.img.src)); setImages([]); setInfo(null); setStatus(''); };
+  const clear = () => { images.forEach((x) => URL.revokeObjectURL(x.img.src)); setImages([]); setInfo(null); };
 
   const toBlob = () => new Promise<Blob>((res, rej) => canvas.current!.toBlob((b) => (b ? res(b) : rej(new Error('Export failed'))), 'image/png'));
   useEffect(() => { actions.current = {
@@ -187,13 +207,13 @@ export default function Home() {
         const url = URL.createObjectURL(await toBlob());
         Object.assign(document.createElement('a'), { href: url, download: 'stitched.png' }).click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
-        setStatus('Saved stitched.png');
-      } catch { setStatus('Could not export. Try fewer or smaller images.'); }
+        notify('Saved stitched.png', 'success');
+      } catch { notify('Could not export. Try fewer or smaller images.', 'error'); }
     },
     copy: async () => {
       if (!images.length) return;
-      try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': toBlob() })]); setStatus('Image copied'); }
-      catch { setStatus('This browser blocked copying. Use Save instead.'); }
+      try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': toBlob() })]); notify('Copied to clipboard', 'success'); }
+      catch { notify('This browser blocked copying. Use Save instead.', 'error'); }
     },
   }; });
 
@@ -221,7 +241,7 @@ export default function Home() {
       <header className="top">
         <button className="icon" aria-label={panel ? 'Hide controls' : 'Show controls'} aria-expanded={panel} aria-controls="controls" title="Toggle controls ([)" onClick={() => setPanel((p) => !p)}><Icon name="panel" /></button>
         <span className="brand"><Logo />stitch</span>
-        <span className="grow" role="status">{busy ? 'Reading images…' : status || (images.length ? `${images.length} image${images.length > 1 ? 's' : ''}` : 'No images yet')}</span>
+        <span className="grow">{busy ? 'Reading images…' : images.length ? `${images.length} image${images.length > 1 ? 's' : ''}` : 'No images yet'}</span>
         <select aria-label="Theme" value={theme} onChange={(e) => setTheme(e.target.value as Theme)}>
           {THEMES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select>
@@ -294,13 +314,20 @@ export default function Home() {
             </div>
           ) : (
             <div className={`empty${over ? ' drag-over' : ''}`}>
-              <h1>Lay out your screenshots.</h1>
-              <p>Paste <kbd>Ctrl/⌘ V</kbd>, drop files anywhere, or press <kbd>O</kbd> to browse. Nothing leaves this device.</p>
-              {status && <p className="warn">{status}</p>}
+              <Hero onBrowse={() => fileInput.current?.click()} onSamples={trySamples} />
             </div>
           )}
         </section>
       </main>
+      <div className="toasts" role="status" aria-live="polite">
+        {toasts.map((t) => (
+          <div key={t.id} className={`toast ${t.tone}${t.leaving ? ' leaving' : ''}`}>
+            <Icon name={t.tone === 'success' ? 'check' : t.tone === 'error' ? 'alert' : 'info'} />
+            <span>{t.text}</span>
+            <button aria-label="Dismiss notification" onClick={() => dismiss(t.id)}><Icon name="x" /></button>
+          </div>
+        ))}
+      </div>
     </>
   );
 }
