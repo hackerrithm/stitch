@@ -57,23 +57,51 @@ export const BACKGROUNDS: Record<BackgroundId, Background> = {
   none: { label: 'Transparent', fields: [], paint() {} },
 };
 
-export function render(
-  canvas: HTMLCanvasElement,
-  images: Picture[],
-  { direction, gap, padding, radius, match, background, values, bgImage }: Options & { values: Values; bgImage?: HTMLImageElement | null },
-) {
+export type Frame = { width: number; height: number; items: { id: string; img: HTMLImageElement; x: number; y: number; w: number; h: number; a: number }[] };
+export type Layout = Frame & { vertical: boolean; seams: number[] };
+export type Info = ReturnType<typeof draw> & { fullW: number; fullH: number; vertical: boolean; seams: number[] };
+type Style = { radius: number; background: BackgroundId; values: Values; bgImage?: HTMLImageElement | null };
+
+export function layout(images: Picture[], { direction, gap, padding, match }: Options): Layout {
   const vertical = direction === 'vertical';
   // "match" gives every image the same width (vertical) or height (horizontal), never upscaling.
   const target = Math.min(...images.map(({ img }) => (vertical ? img.naturalWidth : img.naturalHeight)));
-  const sizes = images.map(({ img }) => {
-    const s = match ? target / (vertical ? img.naturalWidth : img.naturalHeight) : 1;
-    return { img, w: img.naturalWidth * s, h: img.naturalHeight * s };
+  const sizes = images.map(({ id, img }) => {
+    const k = match ? target / (vertical ? img.naturalWidth : img.naturalHeight) : 1;
+    return { id, img, w: img.naturalWidth * k, h: img.naturalHeight * k };
   });
   const main = sizes.reduce((n, s) => n + (vertical ? s.h : s.w), 0) + gap * (sizes.length - 1);
   const cross = Math.max(...sizes.map((s) => (vertical ? s.w : s.h)));
   const width = (vertical ? cross : main) + padding * 2;
   const height = (vertical ? main : cross) + padding * 2;
+  let offset = padding;
+  const items = sizes.map((s) => {
+    const x = vertical ? padding + (cross - s.w) / 2 : offset;
+    const y = vertical ? offset : padding + (cross - s.h) / 2;
+    offset += (vertical ? s.h : s.w) + gap;
+    return { ...s, x, y, a: 1 };
+  });
+  const seams = items.slice(0, -1).map((it) => ((vertical ? it.y + it.h : it.x + it.w) + gap / 2) / (vertical ? height : width));
+  return { width, height, items, vertical, seams };
+}
 
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+
+// A frame part-way between two layouts: images present in both glide, new ones fade in.
+export function mix(from: Frame, to: Frame, t: number): Frame {
+  const e = 1 - Math.pow(1 - t, 3);
+  const before = new Map(from.items.map((i) => [i.id, i]));
+  return {
+    width: lerp(from.width, to.width, e),
+    height: lerp(from.height, to.height, e),
+    items: to.items.map((i) => {
+      const p = before.get(i.id);
+      return p ? { ...i, x: lerp(p.x, i.x, e), y: lerp(p.y, i.y, e), w: lerp(p.w, i.w, e), h: lerp(p.h, i.h, e) } : { ...i, a: e };
+    }),
+  };
+}
+
+export function draw(canvas: HTMLCanvasElement, { width, height, items }: Frame, { radius, background, values, bgImage }: Style) {
   // Browsers fail silently on very large canvases, so scale down if needed.
   const scale = Math.min(1, 16000 / Math.max(width, height), Math.sqrt(16e6 / (width * height)));
   canvas.width = Math.round(width * scale);
@@ -82,23 +110,14 @@ export function render(
   ctx.scale(scale, scale);
   ctx.imageSmoothingQuality = 'high';
   BACKGROUNDS[background].paint(ctx, width, height, values, bgImage);
-
-  let offset = padding;
-  for (const { img, w, h } of sizes) {
-    const x = vertical ? padding + (cross - w) / 2 : offset;
-    const y = vertical ? offset : padding + (cross - h) / 2;
+  for (const { img, x, y, w, h, a } of items) {
     ctx.save();
+    ctx.globalAlpha = a;
     ctx.beginPath();
     ctx.roundRect(x, y, w, h, radius);
     ctx.clip();
     ctx.drawImage(img, x, y, w, h);
     ctx.restore();
-    offset += (vertical ? h : w) + gap;
   }
-  let o = padding;
-  const seams = sizes.slice(0, -1).map((s) => {
-    o += (vertical ? s.h : s.w) + gap;
-    return (o - gap / 2) / (vertical ? height : width);
-  });
-  return { width: canvas.width, height: canvas.height, scaled: scale < 1, fullW: width, fullH: height, vertical, seams };
+  return { width: canvas.width, height: canvas.height, scaled: scale < 1 };
 }

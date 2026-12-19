@@ -1,12 +1,13 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
-import { BACKGROUNDS, render, type BackgroundId, type Options, type Picture, type Values } from '../lib/stitch';
+import { BACKGROUNDS, draw, layout, mix, type BackgroundId, type Frame, type Info, type Options, type Picture, type Values } from '../lib/stitch';
+import { Icon, Logo } from '../lib/icons';
 
 type Theme = 'system' | 'light-table' | 'darkroom';
-type Info = ReturnType<typeof render>;
 const THEMES: [Theme, string][] = [['system', 'System'], ['light-table', 'Light table'], ['darkroom', 'Darkroom']];
 const MP_CAP = 16;
+const ICON_FOR: Record<string, string> = { vertical: 'stack', horizontal: 'side' };
 const SETTINGS = 'stitch:settings';
 const THEME = 'stitch:theme';
 
@@ -57,6 +58,10 @@ export default function Home() {
   const [bgImage, setBgImage] = useState<HTMLImageElement | null>(null);
   const [canShare, setCanShare] = useState(false);
   const [ready, setReady] = useState(false);
+  const [panel, setPanel] = useState(true);
+  const [moving, setMoving] = useState(false);
+  const shown = useRef<Frame | null>(null);
+  const lastKey = useRef('');
   const canvas = useRef<HTMLCanvasElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const actions = useRef({ download: () => {}, copy: () => {} });
@@ -67,7 +72,7 @@ export default function Home() {
     /* eslint-disable react-hooks/set-state-in-effect */
     try {
       const saved = JSON.parse(localStorage.getItem(SETTINGS) ?? 'null');
-      if (saved) { setOpts({ ...defaultOpts, ...saved.opts }); setValues({ ...defaultValues, ...saved.values }); }
+      if (saved) { setOpts({ ...defaultOpts, ...saved.opts }); setValues({ ...defaultValues, ...saved.values }); setPanel(saved.panel ?? true); }
       const t = localStorage.getItem(THEME);
       if (t === 'light-table' || t === 'darkroom') setTheme(t);
     } catch {}
@@ -77,8 +82,8 @@ export default function Home() {
   }, []);
   useEffect(() => {
     if (!ready) return;
-    try { localStorage.setItem(SETTINGS, JSON.stringify({ opts, values })); } catch {}
-  }, [ready, opts, values]);
+    try { localStorage.setItem(SETTINGS, JSON.stringify({ opts, values, panel })); } catch {}
+  }, [ready, opts, values, panel]);
   useEffect(() => {
     if (!ready) return;
     if (theme === 'system') document.documentElement.removeAttribute('data-theme');
@@ -112,6 +117,7 @@ export default function Home() {
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key === 's') { e.preventDefault(); actions.current.download(); }
       else if (mod && e.key === 'Enter') { e.preventDefault(); actions.current.copy(); }
+      else if (!mod && e.key === '[' && !typing(e)) setPanel((p) => !p);
       else if (!mod && !e.altKey && e.key.toLowerCase() === 'o' && !typing(e)) { e.preventDefault(); fileInput.current?.click(); }
     };
     window.addEventListener('paste', onPaste); window.addEventListener('dragover', onDrag);
@@ -122,10 +128,37 @@ export default function Home() {
     };
   }, [add]);
 
+  // Changing the order, count, direction or size matching glides images to their new places.
+  // Sliders and backdrop changes redraw instantly so dragging stays responsive.
   useEffect(() => {
-    if (!images.length || !canvas.current) return;
-    const id = requestAnimationFrame(() => setInfo(render(canvas.current!, images, { ...opts, values: values[opts.background], bgImage })));
-    return () => cancelAnimationFrame(id);
+    if (!images.length || !canvas.current) { shown.current = null; lastKey.current = ''; return; }
+    const cv = canvas.current;
+    const target = layout(images, opts);
+    const style = { radius: opts.radius, background: opts.background, values: values[opts.background], bgImage };
+    const finish = () => {
+      shown.current = target;
+      setInfo({ ...draw(cv, target, style), fullW: target.width, fullH: target.height, vertical: target.vertical, seams: target.seams });
+      setMoving(false);
+    };
+    const key = `${images.map((i) => i.id).join()}|${opts.direction}|${opts.match}`;
+    const changed = key !== lastKey.current;
+    lastKey.current = key;
+    let raf = 0;
+    if (changed && shown.current && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const from = shown.current;
+      const t0 = performance.now();
+      setMoving(true);
+      const step = (now: number) => {
+        const t = Math.min(1, (now - t0) / 380);
+        if (t >= 1) return finish();
+        const f = mix(from, target, t);
+        shown.current = f;
+        draw(cv, f, style);
+        raf = requestAnimationFrame(step);
+      };
+      raf = requestAnimationFrame(step);
+    } else raf = requestAnimationFrame(finish);
+    return () => cancelAnimationFrame(raf);
   }, [images, opts, values, bgImage]);
 
   const pickBackground = async (file?: File) => {
@@ -171,7 +204,9 @@ export default function Home() {
   );
   const choice = <K extends 'direction' | 'background'>(key: K, items: [Options[K], string][]) => (
     <div className="choice">
-      {items.map(([id, label]) => <button key={id} aria-pressed={opts[key] === id} onClick={() => set(key, id)}>{label}</button>)}
+      {items.map(([id, label]) => (
+        <button key={id} aria-pressed={opts[key] === id} onClick={() => set(key, id)}><Icon name={ICON_FOR[id] ?? id} />{label}</button>
+      ))}
     </div>
   );
   const unit = () => {
@@ -184,21 +219,23 @@ export default function Home() {
   return (
     <>
       <header className="top">
-        <span className="brand">stitch</span>
+        <button className="icon" aria-label={panel ? 'Hide controls' : 'Show controls'} aria-expanded={panel} aria-controls="controls" title="Toggle controls ([)" onClick={() => setPanel((p) => !p)}><Icon name="panel" /></button>
+        <span className="brand"><Logo />stitch</span>
         <span className="grow" role="status">{busy ? 'Reading images…' : status || (images.length ? `${images.length} image${images.length > 1 ? 's' : ''}` : 'No images yet')}</span>
         <select aria-label="Theme" value={theme} onChange={(e) => setTheme(e.target.value as Theme)}>
           {THEMES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select>
         {images.length > 0 && <>
-          <button onClick={clear}>Clear</button>
-          {canShare && <button onClick={share}>Share</button>}
-          <button onClick={() => actions.current.copy()} title="Ctrl/⌘ Enter">Copy</button>
-          <button className="primary" onClick={() => actions.current.download()} title="Ctrl/⌘ S">Save PNG</button>
+          <button onClick={clear}><Icon name="trash" />Clear</button>
+          {canShare && <button onClick={share}><Icon name="share" />Share</button>}
+          <button onClick={() => actions.current.copy()} title="Ctrl/⌘ Enter"><Icon name="copy" />Copy</button>
+          <button className="primary" onClick={() => actions.current.download()} title="Ctrl/⌘ S"><Icon name="download" />Save PNG</button>
         </>}
       </header>
-      <main className="layout">
-        <aside>
-          <label className="picker">Choose images<input ref={fileInput} type="file" accept="image/*" multiple onChange={(e) => { add(e.target.files ?? []); e.target.value = ''; }} /></label>
+      <main className="layout" data-panel={panel ? 'open' : 'closed'}>
+        <aside id="controls" inert={!panel}>
+          <div className="inner">
+          <label className="picker"><Icon name="image" />Choose images<input ref={fileInput} type="file" accept="image/*" multiple onChange={(e) => { add(e.target.files ?? []); e.target.value = ''; }} /></label>
           {images.length > 0 && (
             <ol aria-label="Images, in stitching order">
               {images.map((item, i) => (
@@ -206,9 +243,9 @@ export default function Home() {
                   <span className="n">{String(i + 1).padStart(2, '0')}</span>
                   {/* eslint-disable-next-line @next/next/no-img-element -- blob: URLs cannot use next/image */}
                   <img src={item.img.src} alt={`Image ${i + 1}, ${item.img.naturalWidth} by ${item.img.naturalHeight} pixels`} />
-                  <button aria-label={`Move image ${i + 1} earlier`} disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
-                  <button aria-label={`Move image ${i + 1} later`} disabled={i === images.length - 1} onClick={() => move(i, 1)}>↓</button>
-                  <button aria-label={`Remove image ${i + 1}`} onClick={() => remove(item)}>✕</button>
+                  <button aria-label={`Move image ${i + 1} earlier`} disabled={i === 0} onClick={() => move(i, -1)}><Icon name="up" /></button>
+                  <button aria-label={`Move image ${i + 1} later`} disabled={i === images.length - 1} onClick={() => move(i, 1)}><Icon name="down" /></button>
+                  <button aria-label={`Remove image ${i + 1}`} onClick={() => remove(item)}><Icon name="x" /></button>
                 </li>
               ))}
             </ol>
@@ -223,7 +260,7 @@ export default function Home() {
           <h2>Backdrop</h2>
           {choice('background', (Object.keys(BACKGROUNDS) as BackgroundId[]).map((id) => [id, BACKGROUNDS[id].label]))}
           {opts.background === 'image' && (
-            <label className="picker">{bgImage ? 'Change background' : 'Upload background'}
+            <label className="picker"><Icon name="upload" />{bgImage ? 'Change background' : 'Upload background'}
               <input type="file" accept="image/*" onChange={(e) => { pickBackground(e.target.files?.[0]); e.target.value = ''; }} />
             </label>
           )}
@@ -243,13 +280,14 @@ export default function Home() {
             <div className="bar" aria-hidden="true"><i style={{ width: `${Math.min(100, (mp / MP_CAP) * 100)}%` }} /></div>
             <p className={info.scaled ? 'warn' : ''}>{info.scaled ? 'Scaled down to fit the browser limit. Use fewer images or the other layout to keep full size.' : 'Exports at full size, no downscaling.'}</p>
           </>}
+          </div>
         </aside>
         <section className="stage">
           {images.length ? (
             <div className="frame">
               <h1 className="sr">Stitched preview</h1>
               <canvas ref={canvas} role="img" aria-label={`Preview of ${images.length} stitched images`} />
-              {info?.seams.map((at, i) => (
+              {!moving && info?.seams.map((at, i) => (
                 <Seam key={i} at={at} vertical={info.vertical} gap={opts.gap} unit={unit}
                   label={`Gap between image ${i + 1} and ${i + 2}`} onGap={(g) => set('gap', g)} />
               ))}

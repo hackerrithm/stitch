@@ -123,3 +123,34 @@ test('Share is hidden where the browser cannot share files', async ({ page }) =>
   await load(page);
   await expect(page.getByRole('button', { name: 'Share' })).toHaveCount(0);
 });
+
+test('controls panel collapses and expands', async ({ page }) => {
+  await load(page);
+  const toggle = page.getByRole('button', { name: 'Hide controls' });
+  await toggle.click();
+  await expect(page.locator('#controls')).toHaveAttribute('inert', '');
+  await expect(page.getByRole('button', { name: 'Show controls' })).toHaveAttribute('aria-expanded', 'false');
+  await page.getByRole('button', { name: 'Show controls' }).click();
+  await expect(page.locator('#controls')).not.toHaveAttribute('inert', '');
+  await page.keyboard.press('[');
+  await expect(page.locator('#controls')).toHaveAttribute('inert', '');
+});
+
+test('switching layout animates and settles at the side-by-side size', async ({ page }) => {
+  await load(page);
+  const size = () => page.locator('canvas').evaluate((c: HTMLCanvasElement) => [c.width, c.height]);
+  const [w0, h0] = await size();
+  await page.getByRole('button', { name: 'Side by side' }).click();
+  await page.waitForTimeout(120);
+  const [wm] = await size();
+  expect(wm).toBeGreaterThan(w0); // mid-flight: already moving, not yet finished
+  await expect.poll(async () => (await size())[0]).toBeGreaterThan(h0);
+  await expect(page.getByRole('slider', { name: 'Gap between image 1 and 2' })).toBeVisible(); // handles return when settled
+});
+
+test('reduced motion switches layout instantly', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await load(page);
+  await page.getByRole('button', { name: 'Side by side' }).click();
+  await expect.poll(async () => page.locator('canvas').evaluate((c: HTMLCanvasElement) => c.width > c.height), { timeout: 1000 }).toBe(true);
+});
