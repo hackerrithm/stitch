@@ -32,3 +32,7 @@ TypeScript is pinned to 6.0.3 because `eslint-config-next` does not yet support 
 
 ## Sample images
 `public/samples/*.svg` feed the hero animation and the "Try sample images" button. Replace them with your own screenshots (keep a 9:16 shape for the animation) and update `lib/samples.ts`.
+
+![Stitch screenshot](docs/screenshot.png)
+
+**Try it:** https://supastitch.vercel.app/
